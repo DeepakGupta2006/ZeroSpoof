@@ -88,7 +88,7 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
     [],
   );
 
-  // Speak each new instruction (phase or challenge) once.
+  
   useEffect(() => {
     if (!voice) { try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } return; }
     const text = phase === "challenge" && challengeType ? SPEAK_CHALLENGE[challengeType] : SPEAK_PHASE[phase];

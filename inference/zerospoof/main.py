@@ -29,7 +29,7 @@ from fastapi import Depends, FastAPI, HTTPException, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from . import __version__, billing
+from . import __version__, billing, netguard
 from .config import settings
 from .db import Database
 from .detectors import challenge as challenge_mod
@@ -177,6 +177,9 @@ async def create_webhook(body: CreateWebhook, p: Principal = Depends(authenticat
     allowed = {"session.passed", "session.failed", "session.review", "*"}
     if not set(body.events) <= allowed:
         raise HTTPException(422, f"events must be a subset of {sorted(allowed)}")
+    problem = await asyncio.to_thread(netguard.check_url, body.url)
+    if problem:
+        raise HTTPException(422, f"webhook url rejected: {problem}")
     hook = await _db_call(app.state.db.add_webhook, p.key_id, body.url, body.events)
     await _db_call(app.state.db.audit, "webhook.created", None, p.key_id, {"id": hook["id"], "url": body.url})
     return hook 
@@ -283,6 +286,10 @@ async def stream(ws: WebSocket):
                 elif typ == "challenge":
                     live.set_challenge_window(data)
                 elif typ == "finish":
+                    digest = live.telemetry_digest()
+                    if digest and not await store.setnx(f"tel:{digest}", 30 * 24 * 3600):
+                        live.replayed = True
+                        log.warning("session %s replays an already submitted recording", sid)
                     res = await run_analysis(final=True)
                     await _finalize(app_, sid, key_id, res)
                     finished = True
@@ -293,7 +300,7 @@ async def stream(ws: WebSocket):
                     await send({"type": "pong"})
                 else:
                     raise ProtocolError(f"unknown message type {typ!r}")
-            except (ProtocolError, json.JSONDecodeError, AttributeError) as e:
+            except (ProtocolError, json.JSONDecodeError, AttributeError, TypeError, ValueError, KeyError) as e:
                 await send({"type": "error", "message": str(e) or "bad message"})
                 continue
 

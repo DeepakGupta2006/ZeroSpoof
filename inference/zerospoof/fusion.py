@@ -10,6 +10,7 @@ Design goals (transparent scoring is a product feature):
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +20,8 @@ import numpy as np
 
 from .config import settings
 from .detectors import ModuleResult, unavailable
+
+log = logging.getLogger("zerospoof.fusion")
 
 MODULES = ["rppg", "moire", "depth", "audio", "fingerprint", "stream", "challenge"]
 
@@ -30,14 +33,28 @@ DEFAULT_WEIGHTS = {
 }
 
 
+def _valid_weights(w: Any) -> dict[str, Any] | None:
+    """A weights file is used only if it is complete and numeric; otherwise None (caller falls back)."""
+    try:
+        per = {m: float(w["w"][m]) for m in MODULES}
+        out = {"w": per, "w_min": float(w["w_min"]), "bias": float(w["bias"]), "scale": float(w.get("scale", 1.0))}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    vals = [*per.values(), out["w_min"], out["bias"], out["scale"]]
+    return out if all(np.isfinite(v) for v in vals) else None
+
+
 @lru_cache(maxsize=1)
 def load_weights() -> dict[str, Any]:
     p = Path(settings.models_dir) / "fusion.json"
     if p.exists():
         try:
-            return json.loads(p.read_text())
+            ok = _valid_weights(json.loads(p.read_text()))
         except Exception:
-            pass
+            ok = None
+        if ok:
+            return ok
+        log.warning("%s is incomplete or invalid; using the built-in default weights", p)
     return DEFAULT_WEIGHTS
 
 

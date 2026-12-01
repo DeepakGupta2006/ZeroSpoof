@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import math
 import time
 from math import gcd
 from typing import Any
@@ -25,6 +27,25 @@ class ProtocolError(ValueError):
     pass
 
 
+def _num(v: Any, what: str) -> float:
+    """A finite number, or ProtocolError. Rejects NaN/Infinity (valid in Python's JSON parser, poison for the maths),
+    booleans and strings."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ProtocolError(f"{what} must be a finite number")
+    return float(v)
+
+
+def _list(v: Any, what: str) -> list:
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise ProtocolError(f"{what} must be a list")
+    return v
+
+
+MIN_FRAMES_FOR_REPLAY_CHECK = 30
+
+
 class LiveSession:
     def __init__(self, sid: str, key_id: str, chall: dict[str, Any] | None, offline: bool = False) -> None:
         self.offline = offline  
@@ -42,49 +63,58 @@ class LiveSession:
         self.challenge_window: tuple[float, float] | None = None
         self.k_rois: int | None = None
         self.latencies: list[float] = []
+        self.replayed = False  # set by the server when this exact sensor recording was already submitted
         self.started = time.time()
 
     def add_hello(self, msg: dict[str, Any]) -> None:
         fp = msg.get("fingerprint")
         if isinstance(fp, dict):
             self.fingerprint = fp
-        self.face_tracker = bool(msg.get("faceTracker", True))
+        self.face_tracker = msg.get("faceTracker", True) is not False
 
     def add_video(self, msg: dict[str, Any]) -> None:
-        for fr in msg.get("frames", [])[:200]:
+        for fr in _list(msg.get("frames"), "frames")[:200]:
             if len(self.t) >= MAX_FRAMES:
                 raise ProtocolError("too many frames")
+            if not isinstance(fr, dict):
+                raise ProtocolError("bad frame")
             try:
-                t = float(fr["t"])
+                t = _num(fr["t"], "t")
                 rois = np.asarray(fr["rois"], dtype=np.float64)
             except (KeyError, TypeError, ValueError):
                 raise ProtocolError("bad frame")
             if rois.ndim != 2 or rois.shape[1] != 3 or not (1 <= rois.shape[0] <= MAX_ROIS) or not np.isfinite(rois).all():
                 raise ProtocolError("bad rois")
+            yaw = _num(fr.get("yaw", 0.0), "yaw")
+            blink = _num(fr.get("blink", 0.0), "blink")
             if self.k_rois is None:
                 self.k_rois = rois.shape[0]
             if rois.shape[0] != self.k_rois or (self.t and t <= self.t[-1]):
-                continue  
+                continue
             self.t.append(t)
             self.rois.append(np.clip(rois, 0, 255).tolist())
-            self.yaw.append(float(fr.get("yaw", 0.0)))
-            self.blink.append(float(fr.get("blink", 0.0)))
-        for p in msg.get("patches", [])[:20]:
+            self.yaw.append(yaw)
+            self.blink.append(blink)
+        for p in _list(msg.get("patches"), "patches")[:20]:
             if len(self.patches) >= MAX_PATCHES:
                 break
             try:
                 raw = base64.b64decode(p["data"], validate=True)
                 if len(raw) != PATCH * PATCH:
                     raise ValueError
-                self.patches.append(np.frombuffer(raw, dtype=np.uint8).reshape(PATCH, PATCH).copy())
-                self.patch_t.append(float(p.get("t", 0.0)))
+                pt = _num(p.get("t", 0.0), "t")
+            except ProtocolError:
+                raise
             except Exception:
                 raise ProtocolError("bad patch")
+            self.patches.append(np.frombuffer(raw, dtype=np.uint8).reshape(PATCH, PATCH).copy())
+            self.patch_t.append(pt)
 
     def add_audio(self, msg: dict[str, Any]) -> None:
-        sr = int(msg.get("sr", AUDIO_SR))
-        if not (8000 <= sr <= 48000):
+        sr = _num(msg.get("sr", AUDIO_SR), "sr")
+        if sr != int(sr) or not (8000 <= sr <= 48000):
             raise ProtocolError("bad sample rate")
+        sr = int(sr)
         try:
             pcm = np.frombuffer(base64.b64decode(msg["pcm"], validate=True), dtype="<i2").astype(np.float32) / 32768.0
         except Exception:
@@ -100,7 +130,22 @@ class LiveSession:
     def set_challenge_window(self, msg: dict[str, Any]) -> None:
         if not self.challenge or msg.get("nonce") != self.challenge["nonce"]:
             raise ProtocolError("challenge nonce mismatch")
-        self.challenge_window = (float(msg["start"]), float(msg["end"]))
+        self.challenge_window = (_num(msg.get("start"), "start"), _num(msg.get("end"), "end"))
+
+    def telemetry_digest(self) -> str | None:
+        """Fingerprint of the raw sensor recording (timestamps, colour samples, pose, patches).
+
+        A real camera never produces the same recording twice, so the same digest arriving in two different
+        sessions means somebody recorded a genuine session's stream and is replaying it. None if the session is
+        too short for the comparison to mean anything."""
+        if len(self.t) < MIN_FRAMES_FOR_REPLAY_CHECK:
+            return None
+        h = hashlib.sha256()
+        for arr in (np.asarray(self.t), np.asarray(self.rois), np.asarray(self.yaw), np.asarray(self.blink)):
+            h.update(np.ascontiguousarray(arr, dtype=np.float64).tobytes())
+        for p in self.patches:
+            h.update(p.tobytes())
+        return h.hexdigest()
 
     @property
     def elapsed(self) -> float:
@@ -124,6 +169,13 @@ class LiveSession:
         mods["depth"] = depth.analyze(self.patches)
         mods["audio"] = audio.analyze(np.concatenate(self.audio_chunks) if self.audio_chunks else None)
         mods["fingerprint"] = fingerprint.client_checks(self.fingerprint)
+
+        if self.replayed:
+            st = mods.get("stream") or ModuleResult("stream")
+            st.score, st.confidence = 0.0, 1.0
+            st.details["reason"] = "identical sensor data was already submitted in another session"
+            st.flag("replayed_telemetry", "high", "This exact sensor recording was already submitted: replayed session")
+            mods["stream"] = st
 
         verdict = fusion.decide(mods, self.elapsed, final)
         if not self.face_tracker and verdict.verdict == "pass":

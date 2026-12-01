@@ -10,11 +10,14 @@ from typing import Any
 
 import httpx
 
+from . import netguard
 from .security import sign_webhook
 
 log = logging.getLogger("zerospoof.webhooks")
 EVENT_FOR_VERDICT = {"pass": "session.passed", "fail": "session.failed", "review": "session.review"}
-BACKOFF = (0, 2, 8)  
+BACKOFF = (0, 2, 8)
+_resolve = netguard.resolve  # module-level so tests can replace it
+
 
 async def deliver_event(db, key_id: str, session: dict[str, Any]) -> None:
     event = EVENT_FOR_VERDICT.get(session["verdict"])
@@ -33,12 +36,21 @@ async def _send(db, key_id: str, hook: dict[str, Any], event: str, session: dict
     for attempt, wait in enumerate(BACKOFF, start=1):
         if wait:
             await asyncio.sleep(wait)
+        # Re-check the target before EVERY delivery: a host name can start pointing at an internal address
+        # after it was registered (DNS rebinding). A blocked target is not retried.
+        problem = await asyncio.to_thread(netguard.check_url, hook["url"], lambda h: _resolve(h))
+        if problem:
+            await asyncio.to_thread(db.audit, "webhook.delivery", session["id"], key_id,
+                                    {"webhook": hook["id"], "event": event, "attempt": attempt,
+                                     "status": f"blocked: {problem}", "ok": False})
+            log.warning("webhook %s blocked: %s", hook["id"], problem)
+            return
         ts = int(time.time())
         headers = {"Content-Type": "application/json", "X-ZeroSpoof-Signature": sign_webhook(hook["secret"], ts, body),
                    "X-ZeroSpoof-Event": event, "User-Agent": "ZeroSpoof-Webhook/0.1"}
         status: int | str
         try:
-            async with httpx.AsyncClient(timeout=8) as client:
+            async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
                 r = await client.post(hook["url"], content=body, headers=headers)
             status = r.status_code
             ok = 200 <= r.status_code < 300

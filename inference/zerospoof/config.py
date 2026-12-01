@@ -35,6 +35,10 @@ class Settings:
     api_rate_per_min: int = field(default_factory=lambda: int(_env("ZS_API_RATE_PER_MIN", "120")))
     ws_max_msgs_per_s: int = field(default_factory=lambda: int(_env("ZS_WS_MAX_MSGS_PER_S", "200")))
     ws_max_msg_bytes: int = field(default_factory=lambda: int(_env("ZS_WS_MAX_MSG_BYTES", str(512 * 1024))))
+    # Webhook targets on loopback / private networks are only allowed in dev (so a local receiver works).
+    allow_private_webhooks: bool = field(
+        default_factory=lambda: _bool("ZS_ALLOW_PRIVATE_WEBHOOKS", _env("ZS_ENV", "dev") != "prod")
+    )
     require_nonce: bool = field(default_factory=lambda: _bool("ZS_REQUIRE_NONCE", False))
 
     pass_threshold: float = field(default_factory=lambda: float(_env("ZS_PASS_T", "0.70")))

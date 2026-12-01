@@ -58,6 +58,21 @@ curl -X POST localhost:8000/v1/webhooks -H "X-API-Key: zs_live_dev" -H "Content-
      -d '{"url":"http://localhost:9001/hook","events":["*"]}'
 ```
 
+### Webhook target safety (SSRF protection)
+
+The server makes the request to a URL you choose, so the URL is checked when you register it **and again before every delivery** (a host name can change what it points to later):
+
+* only `http`/`https`, no `user:password@` in the URL, redirects are not followed;
+* **always blocked**: link-local (`169.254.0.0/16`, includes cloud metadata), `0.0.0.0`, multicast, reserved ranges;
+* **blocked in prod, allowed in dev**: loopback and private ranges (so `tools/webhook_receiver.py` on localhost still works). Override with `ZS_ALLOW_PRIVATE_WEBHOOKS=1|0`.
+
+A blocked URL at registration returns `422`. A target that becomes blocked later is not contacted; the audit log records `status: "blocked: ..."`.
+Limit: the HTTP client resolves the name again when it connects, so a hostile DNS server can still race the check. For a hard guarantee send webhook traffic through an egress proxy or firewall that blocks private ranges.
+
+## Replayed sessions
+
+At `finish` the server fingerprints the raw sensor recording (timestamps, colour samples, pose, patches). A real camera never produces the same recording twice, so the same fingerprint in a second session means a recorded genuine stream was replayed with a fresh token. That session fails with the flag `replayed_telemetry`. Fingerprints are kept for 30 days (Redis) or until restart (in-memory). Sessions with fewer than 30 frames are not compared.
+
 ## WebSocket protocol (what the SDK speaks)
 
 Connect to `ws_url?token=<client_token>`. All messages are JSON text.
@@ -71,6 +86,8 @@ Connect to `ws_url?token=<client_token>`. All messages are JSON text.
 | client → server | `{"type":"finish"}` → server answers with `final` and closes |
 | client → server | `{"type":"ping"}` → `{"type":"pong"}` |
 | server → client | `ready`, `update` (about every 1.5 s), `final`, `error` |
+
+Malformed messages (wrong types, `NaN`/`Infinity`, bad base64) get `{"type":"error"}` and the session continues.
 
 `rois` are the mean RGB (0..255) of forehead, left cheek, right cheek. In production (`ZS_ENV=prod`) the browser only receives `{verdict, elapsed_s}`, because detailed scores help an attacker tune a spoof. Your backend still gets everything through REST.
 

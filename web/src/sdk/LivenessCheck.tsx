@@ -30,6 +30,32 @@ const CHALLENGE_TEXT: Record<string, string> = {
   blink_twice: "Blink twice, slowly",
 };
 
+/** What the voice says (the on-screen text is kept as is). */
+const SPEAK_CHALLENGE: Record<string, string> = {
+  turn_left: "Now slowly turn your head to your left",
+  turn_right: "Now slowly turn your head to your right",
+  blink_twice: "Now blink your eyes twice, slowly",
+};
+const SPEAK_PHASE: Partial<Record<Phase, string>> = {
+  prepare: "Look straight at the camera",
+  hold: "Hold still and look straight at the camera",
+  finishing: "Thank you. Analysing",
+};
+
+function speak(text: string) {
+  try {
+    const synth = window.speechSynthesis;
+    if (!synth || !text) return;
+    synth.cancel(); // never queue up old instructions
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "en-US";
+    u.rate = 0.95;
+    synth.speak(u);
+  } catch {
+    /* speech is a convenience: never break the check because of it */
+  }
+}
+
 const PHASE_TEXT: Record<Phase, string> = {
   idle: "",
   starting: "Starting camera...",
@@ -52,13 +78,28 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
   const [error, setError] = useState<string | null>(null);
   const [update, setUpdate] = useState<ServerUpdate | null>(null);
   const [result, setResult] = useState<ServerUpdate | null>(null);
+  const [voice, setVoice] = useState(true);
 
-  useEffect(() => () => sessionRef.current?.stop(), []);
+  useEffect(
+    () => () => {
+      sessionRef.current?.stop();
+      try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    },
+    [],
+  );
+
+  // Speak each new instruction (phase or challenge) once.
+  useEffect(() => {
+    if (!voice) { try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } return; }
+    const text = phase === "challenge" && challengeType ? SPEAK_CHALLENGE[challengeType] : SPEAK_PHASE[phase];
+    if (text) speak(text);
+  }, [phase, challengeType, voice]);
 
   const start = useCallback(async () => {
     setError(null);
     setResult(null);
     setUpdate(null);
+    if (voice) speak("Starting. Please allow the camera"); // inside the click, so the browser allows speech
     try {
       const info = await createSession();
       setChallengeType(info.challenge?.type ?? null);
@@ -86,7 +127,7 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
       setError(m);
       onError?.(m);
     }
-  }, [createSession, onComplete, onError, options]);
+  }, [createSession, onComplete, onError, options, voice]);
 
   const running = phase !== "idle" && phase !== "done" && phase !== "error";
   const instruction =
@@ -107,6 +148,15 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
           </div>
         )}
         {running && !face && <div className="zs-hint">Move your face into the oval</div>}
+        <button
+          type="button"
+          className="btn zs-voice"
+          style={{ position: "absolute", top: 8, right: 8, zIndex: 3 }}
+          aria-pressed={voice}
+          onClick={() => setVoice((v) => !v)}
+        >
+          {voice ? "🔊 Voice on" : "🔇 Voice off"}
+        </button>
       </div>
 
       {phase === "idle" || phase === "error" || phase === "done" ? (

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import random
 import sys
 import time
 from pathlib import Path
@@ -72,7 +73,7 @@ async def main() -> None:
     print(f"{'kind':12s} {'verdict':8s} {'p':>5s}  flags")
     for rep in range(a.repeat):
         for i, kind in enumerate(a.kinds.split(",")):
-            res = await run_one(a.url, a.key, kind.strip(), 100 * rep + i + int(time.time()) % 1000, a.realtime)
+            res = await run_one(a.url, a.key, kind.strip(), random.randrange(10**6), a.realtime)
             p = f"{res['p']:.2f}" if res["p"] is not None else "  - "
             print(f"{res['kind']:12s} {str(res['verdict']):8s} {p:>5s}  {', '.join(res['flags'][:4])}")
 

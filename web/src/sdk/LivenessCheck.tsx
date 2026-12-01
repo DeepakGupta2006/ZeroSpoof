@@ -99,7 +99,7 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
     setError(null);
     setResult(null);
     setUpdate(null);
-    if (voice) speak("Starting. Please allow the camera"); // inside the click, so the browser allows speech
+    if (voice) speak("Starting. Please allow the camera");
     try {
       const info = await createSession();
       setChallengeType(info.challenge?.type ?? null);

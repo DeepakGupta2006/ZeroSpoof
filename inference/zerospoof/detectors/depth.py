@@ -90,7 +90,11 @@ def analyze(patches: list[np.ndarray], min_patches: int = 3) -> ModuleResult:
         m = relief_metrics(out)
         mets.append(m)
         scores.append(score_from_metrics(m))
-    score = float(np.mean(scores))
+    raw = float(np.mean(scores))
+    # Measured with the real MiDaS-small model: a PHOTO of a face scores as 3-D just like a real face (the network
+    # recognises the face in the picture). So a high score is no evidence of liveness and must not add to the
+    # verdict. Only a flat, featureless result is informative (blank screen, flat print), and only that may lower it.
+    score = min(raw, 0.5)
     res = ModuleResult(
         name=name,
         score=score,
@@ -98,6 +102,8 @@ def analyze(patches: list[np.ndarray], min_patches: int = 3) -> ModuleResult:
         details={
             "plane_residual": round(float(np.mean([m["plane_residual"] for m in mets])), 3),
             "centre_minus_border": round(float(np.mean([m["centre_minus_border"] for m in mets])), 3),
+            "raw_score": round(raw, 3),
+            "note": "can only lower the verdict: a depth network cannot tell a photo of a face from a face",
         },
     )
     if score < 0.25:

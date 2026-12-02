@@ -496,3 +496,19 @@ Released under the **MIT License** (add a `LICENSE` file to the repository root 
 Built by **Deepak**.
 
 **References:** Wang et al., "Algorithmic Principles of Remote PPG" (POS method, 2017); ISO/IEC 30107-3 (presentation attack detection testing); datasets and models as listed above, each under its own licence.
+
+## Quick start on Windows, self-check and charts
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1 -Demo     # backend + web + browser (drop -Demo for strict mode)
+.\inference\.venv\Scripts\python.exe tools\doctor.py                  # plain-words self-check when something fails
+python evaluation\make_charts.py --n 30 --out evaluation\charts       # APCER and score-distribution charts (needs matplotlib)
+```
+
+The result card explains each verdict in plain English and says what to do next (`web/src/sdk/explain.ts`). Charts made from generated data are labelled as such; use `--scores` with a real dataset results CSV for real numbers.
+
+## Guided challenge (blink, turn left, turn right)
+
+The demo asks for all three moves in a random order, with a spoken prompt, a countdown and a checklist for each step. The server checks each move in its own time window (`challenge_mode: "sequence"`, see `docs/API.md`). A session that never reports its challenge cannot pass (`challenge_skipped`).
+
+Why a module can show `n/a` (the debug panel now says why): **pulse** needs about 6-8 s of still, well-lit video; **audio** needs a microphone with some sound; **depth** needs `python tools/get_models.py` (MiDaS ONNX). `tools/doctor.py` checks the last one for you.

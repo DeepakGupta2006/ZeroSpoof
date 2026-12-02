@@ -69,6 +69,15 @@ The server makes the request to a URL you choose, so the URL is checked when you
 A blocked URL at registration returns `422`. A target that becomes blocked later is not contacted; the audit log records `status: "blocked: ..."`.
 Limit: the HTTP client resolves the name again when it connects, so a hostile DNS server can still race the check. For a hard guarantee send webhook traffic through an egress proxy or firewall that blocks private ranges.
 
+## Challenge modes
+
+`POST /v1/sessions` accepts `"challenge_mode"`:
+
+* `"single"` (default): one random move (`turn_left`, `turn_right` or `blink_twice`).
+* `"sequence"`: all three moves in a random order, e.g. `{"type":"sequence","steps":["turn_right","blink_twice","turn_left"],"nonce":"..."}`. Each move is judged inside its own time window. All three done = pass signal; one missed = suspicious (the session ends in `review`); two or more missed = `fail`.
+
+If a challenge was issued but the client never reports a valid result (or the report is rejected), the session gets the flag `challenge_skipped` and cannot pass. Skipping the challenge is not a way around it.
+
 ## Replayed sessions
 
 At `finish` the server fingerprints the raw sensor recording (timestamps, colour samples, pose, patches). A real camera never produces the same recording twice, so the same fingerprint in a second session means a recorded genuine stream was replayed with a fresh token. That session fails with the flag `replayed_telemetry`. Fingerprints are kept for 30 days (Redis) or until restart (in-memory). Sessions with fewer than 30 frames are not compared.
@@ -82,7 +91,7 @@ Connect to `ws_url?token=<client_token>`. All messages are JSON text.
 | client → server | `{"type":"hello","fingerprint":{...}}` (once, first) |
 | client → server | `{"type":"video","frames":[{"t":ms,"rois":[[r,g,b]x3],"yaw":deg,"blink":0..1}],"patches":[{"t":ms,"data":"<base64 of 128x128 uint8 grey>"}]}` |
 | client → server | `{"type":"audio","sr":16000,"pcm":"<base64 int16 little-endian mono>"}` |
-| client → server | `{"type":"challenge","nonce":"...","start":ms,"end":ms}` (when the challenge window closes) |
+| client → server | `{"type":"challenge","nonce":"...","start":ms,"end":ms}` (when the challenge window closes). For a sequence challenge also `"steps":[{"type":"turn_left","start":ms,"end":ms}, ...]`, one per move, in the issued order |
 | client → server | `{"type":"finish"}` → server answers with `final` and closes |
 | client → server | `{"type":"ping"}` → `{"type":"pong"}` |
 | server → client | `ready`, `update` (about every 1.5 s), `final`, `error` |

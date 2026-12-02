@@ -23,7 +23,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Literal, Any
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -78,6 +78,7 @@ def _db_call(fn, *a, **kw):
 class CreateSession(BaseModel):
     external_id: str | None = Field(default=None, max_length=200, description="Your own reference (user id, application id...)")
     challenge: bool = True
+    challenge_mode: Literal["single", "sequence"] = "single"  # "sequence": blink, turn left, turn right in random order
 
 
 class CreateWebhook(BaseModel):
@@ -136,7 +137,7 @@ async def health():
 @app.post("/v1/sessions", status_code=201)
 async def create_session(body: CreateSession, p: Principal = Depends(authenticate)):
     sid = "ses_" + secrets.token_hex(10)
-    chall = challenge_mod.new_challenge() if body.challenge else None
+    chall = challenge_mod.new_challenge(body.challenge_mode) if body.challenge else None
     now = time.time()
     await app.state.store.set_json(f"sess:{sid}", {"id": sid, "key_id": p.key_id, "challenge": chall, "created_at": now})
     await _db_call(app.state.db.upsert_session, sid, key_id=p.key_id, external_id=body.external_id, status="active",

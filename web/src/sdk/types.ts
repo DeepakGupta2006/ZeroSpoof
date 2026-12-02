@@ -5,9 +5,17 @@ export interface SessionInfo {
   session_id: string;
   client_token: string;
   ws_url: string;
-  challenge: { type: ChallengeType; nonce: string } | null;
+  /** type "sequence" = several moves in order (see steps); otherwise one move */
+  challenge: { type: ChallengeType | "sequence"; nonce: string; steps?: ChallengeType[] } | null;
   min_seconds: number;
   expires_in: number;
+}
+
+/** Which move of a sequence challenge is running now. */
+export interface StepInfo {
+  index: number;
+  total: number;
+  type: ChallengeType;
 }
 
 export type Phase =
@@ -52,19 +60,22 @@ export interface LivenessOptions {
   holdSeconds: number;
   prepareSeconds: number;
   challengeSeconds: number;
+  /** seconds given to each move of a sequence challenge */
+  stepSeconds: number;
   /** send microphone audio for voice anti-spoofing */
   audio: boolean;
 }
 
 export const DEFAULT_OPTIONS: LivenessOptions = {
-  holdSeconds: 10,
+  holdSeconds: 12, // the pulse check needs a long, still stretch
   prepareSeconds: 2,
   challengeSeconds: 4,
+  stepSeconds: 5, // time for each move; the spoken prompt uses the first ~1.5 s
   audio: true,
 };
 
 export interface CaptureCallbacks {
-  onPhase: (phase: Phase, info: { secondsLeft: number; challenge?: SessionInfo["challenge"] }) => void;
+  onPhase: (phase: Phase, info: { secondsLeft: number; challenge?: SessionInfo["challenge"]; step?: StepInfo }) => void;
   onUpdate: (u: ServerUpdate) => void;
   onFinal: (u: ServerUpdate) => void;
   onFace: (found: boolean, yaw: number) => void;

@@ -17,6 +17,8 @@ import {
   type Phase,
   type ServerUpdate,
   type SessionInfo,
+  type StepInfo,
+  type ChallengeType,
 } from "./types";
 
 const PATCH = 128;
@@ -54,6 +56,7 @@ export class LivenessSession {
   private startedAt = 0;
   private challengeStart: number | null = null;
   private challengeEnd: number | null = null;
+  private stepWindows: { type: string; start: number; end: number }[] = [];
   private phase: Phase = "idle";
   private stopped = false;
   private finishSent = false;
@@ -73,9 +76,9 @@ export class LivenessSession {
     this.patchCanvas.height = PATCH;
   }
 
-  private setPhase(phase: Phase, secondsLeft = 0) {
+  private setPhase(phase: Phase, secondsLeft = 0, step?: StepInfo) {
     this.phase = phase;
-    this.cb.onPhase(phase, { secondsLeft, challenge: this.info.challenge });
+    this.cb.onPhase(phase, { secondsLeft, challenge: this.info.challenge, step });
   }
 
   async start(): Promise<void> {
@@ -289,11 +292,20 @@ export class LivenessSession {
     if (this.stopped || this.finishSent) return;
     const now = performance.now();
     const el = (now - this.startedAt) / 1000;
-    const { prepareSeconds: P, holdSeconds: H, challengeSeconds: C } = this.opts;
+    const { prepareSeconds: P, holdSeconds: H, stepSeconds: S } = this.opts;
+    const seq = this.info.challenge?.steps?.length ? this.info.challenge.steps : null;
+    const C = seq ? seq.length * S : this.opts.challengeSeconds;
     if (el < P) return this.maybeSet("prepare", P - el);
     if (el < P + H) return this.maybeSet("hold", P + H - el);
     if (el < P + H + C) {
       if (this.challengeStart === null) this.challengeStart = now;
+      if (seq) {
+        const k = Math.min(seq.length - 1, Math.floor((el - P - H) / S));
+        const w = (this.stepWindows[k] ??= { type: seq[k], start: now, end: now });
+        w.end = now;
+        const left = S - (el - P - H - k * S);
+        return this.maybeSet("challenge", left, { index: k, total: seq.length, type: seq[k] as ChallengeType });
+      }
       return this.maybeSet("challenge", P + H + C - el);
     }
     // finished: report the challenge window, flush what is left, ask for the verdict
@@ -302,18 +314,24 @@ export class LivenessSession {
     clearInterval(this.timer);
     this.flush(now);
     if (this.info.challenge && this.challengeStart !== null) {
-      this.send({ type: "challenge", nonce: this.info.challenge.nonce, start: this.challengeStart, end: this.challengeEnd });
+      const msg: Record<string, unknown> = { type: "challenge", nonce: this.info.challenge.nonce, start: this.challengeStart, end: this.challengeEnd };
+      if (this.info.challenge.steps?.length) {
+        const last = this.stepWindows[this.stepWindows.length - 1];
+        if (last) last.end = now;
+        msg.steps = this.stepWindows;
+      }
+      this.send(msg);
     }
     this.send({ type: "finish" });
     this.setPhase("finishing");
   }
 
   private lastPhaseKey = "";
-  private maybeSet(phase: Phase, secondsLeft: number) {
-    const key = `${phase}:${Math.ceil(secondsLeft)}`;
+  private maybeSet(phase: Phase, secondsLeft: number, step?: StepInfo) {
+    const key = `${phase}:${step?.index ?? ""}:${Math.ceil(secondsLeft)}`;
     if (key === this.lastPhaseKey) return;
     this.lastPhaseKey = key;
-    this.setPhase(phase, Math.ceil(secondsLeft));
+    this.setPhase(phase, Math.ceil(secondsLeft), step);
   }
 
   private fail(message: string) {

@@ -117,7 +117,8 @@ def decide(mods: dict[str, ModuleResult], elapsed_s: float, final: bool) -> Verd
 
  
     moire_ok = mods.get("moire") is not None and mods["moire"].available
-    live_cue = any(mods.get(n) is not None and mods[n].available for n in ("rppg", "challenge", "depth"))
+    # Depth is deliberately NOT a liveness cue: a monocular depth network scores a photo of a face as 3-D too.
+    live_cue = any(mods.get(n) is not None and mods[n].available for n in ("rppg", "challenge"))
     if not (moire_ok and live_cue):
         p = min(p, 0.65)
         reasons.append("not enough independent evidence to pass")

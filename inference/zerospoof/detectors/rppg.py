@@ -119,6 +119,9 @@ def still_segment(t_ms: np.ndarray, yaw: np.ndarray | None, skip: tuple[float, f
     return slice(a, b), "still segment"
 
 
+SHORT_CLIP_FRACTION = 0.75
+
+
 def _sigmoid(x: float) -> float:
     return float(1.0 / (1.0 + np.exp(-x)))
 
@@ -134,11 +137,15 @@ def analyze(t_ms: np.ndarray, rois: np.ndarray, min_seconds: float = 8.0,
     if len(t_ms) > 10:
         sl, segment_note = still_segment(t_ms, yaw, skip_window)
         t_ms, rois = t_ms[sl], rois[sl]
-    if len(t_ms) < int(min_seconds * 10):
-        return unavailable(name, "not enough frames yet")
+    # A still stretch a bit shorter than the minimum is still analysed, but with low confidence (it gets little
+    # weight and can never be the evidence that rejects or accepts someone on its own).
+    floor = SHORT_CLIP_FRACTION * min_seconds
+    if len(t_ms) < int(floor * 10):
+        return unavailable(name, "not enough frames yet (hold still facing the camera for longer)")
     duration = (t_ms[-1] - t_ms[0]) / 1000.0
-    if duration < min_seconds:
-        return unavailable(name, f"need {min_seconds:.0f}s of video, have {duration:.1f}s")
+    if duration < floor:
+        return unavailable(name, f"only {duration:.1f}s of still video, need at least {floor:.0f}s (hold still, do not move early)")
+    short_clip = duration < min_seconds
     if rois.ndim != 3 or rois.shape[2] != 3:
         return unavailable(name, "bad ROI shape")
 
@@ -167,7 +174,7 @@ def analyze(t_ms: np.ndarray, rois: np.ndarray, min_seconds: float = 8.0,
     mean_luma = float(luma.mean())
     lighting_ok = 1.0 if 50 <= mean_luma <= 215 else 0.5
     dur_factor = float(np.clip(duration / 12.0, 0.4, 1.0))
-    confidence = lighting_ok * dur_factor
+    confidence = lighting_ok * dur_factor * (0.6 if short_clip else 1.0)
 
     snr_term = _sigmoid((snr_db - 2.0) / 1.5)
     plausible = HR_RANGE[0] + 0.02 <= hr_hz <= HR_RANGE[1] - 0.02
@@ -188,6 +195,7 @@ def analyze(t_ms: np.ndarray, rois: np.ndarray, min_seconds: float = 8.0,
             "mean_luma": round(mean_luma, 1),
             "seconds": round(duration, 1),
             "segment": segment_note,
+            **({"short_clip": True} if short_clip else {}),
         },
     )
     if score < 0.25 and confidence >= 0.5:

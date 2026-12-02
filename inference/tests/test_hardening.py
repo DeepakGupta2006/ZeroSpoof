@@ -68,7 +68,7 @@ def test_resending_a_recorded_genuine_session_is_caught(client, monkeypatch):
     # the challenge type is random per session and changes the recording; pin it so "same recording" is exact
     from zerospoof import main
     monkeypatch.setattr(main.challenge_mod, "new_challenge",
-                        lambda: {"type": "turn_left", "nonce": __import__("secrets").token_hex(8)})
+                        lambda *a: {"type": "turn_left", "nonce": __import__("secrets").token_hex(8)})
     c1, f1 = run_session(client, "genuine", seed=21)
     assert f1["verdict"] == "pass"
     c2, f2 = run_session(client, "genuine", seed=21)  # byte-identical sensor data, fresh token

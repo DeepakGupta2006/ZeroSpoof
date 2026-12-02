@@ -61,6 +61,7 @@ class LiveSession:
         self.fingerprint: dict[str, Any] = {}
         self.face_tracker = True 
         self.challenge_window: tuple[float, float] | None = None
+        self.challenge_steps: list[tuple[float, float]] | None = None
         self.k_rois: int | None = None
         self.latencies: list[float] = []
         self.replayed = False  # set by the server when this exact sensor recording was already submitted
@@ -130,7 +131,23 @@ class LiveSession:
     def set_challenge_window(self, msg: dict[str, Any]) -> None:
         if not self.challenge or msg.get("nonce") != self.challenge["nonce"]:
             raise ProtocolError("challenge nonce mismatch")
-        self.challenge_window = (_num(msg.get("start"), "start"), _num(msg.get("end"), "end"))
+        window = (_num(msg.get("start"), "start"), _num(msg.get("end"), "end"))
+        if self.challenge["type"] == "sequence":
+            order = self.challenge.get("steps", [])
+            raw = _list(msg.get("steps"), "steps")
+            if len(raw) != len(order):
+                raise ProtocolError("wrong number of challenge steps")
+            steps = []
+            for want, st in zip(order, raw):
+                if not isinstance(st, dict) or st.get("type") != want:
+                    raise ProtocolError("challenge steps are not in the issued order")
+                a, b = _num(st.get("start"), "start"), _num(st.get("end"), "end")
+                if b <= a or (steps and a < steps[-1][1] - 1.0):
+                    raise ProtocolError("bad challenge step times")
+                steps.append((a, b))
+            self.challenge_steps = steps
+            window = (steps[0][0], steps[-1][1])
+        self.challenge_window = window  # only stored once everything above was accepted
 
     def telemetry_digest(self) -> str | None:
         """Fingerprint of the raw sensor recording (timestamps, colour samples, pose, patches).
@@ -162,9 +179,15 @@ class LiveSession:
             mods["rppg"] = rppg.analyze(t, rois, min_seconds=settings.min_seconds, yaw=yaw, skip_window=self.challenge_window)
             mods["stream"] = fingerprint.stream_checks(t, rois, self.patches, check_timing=not self.offline)
             if self.face_tracker:
-                mods["challenge"] = challenge.evaluate(self.challenge, t, yaw, blink, self.challenge_window)
+                mods["challenge"] = challenge.evaluate(self.challenge, t, yaw, blink, self.challenge_window, self.challenge_steps)
             else: 
                 mods["challenge"] = unavailable("challenge", "face tracking unavailable in this browser")
+        if final and self.challenge and self.face_tracker and self.challenge_window is None and "challenge" in mods:
+            # A challenge was issued but the client never reported performing it (or the report was invalid). Without
+            # this rule an attacker with a convincing pulse could simply skip the challenge. Suspicious -> review.
+            ch = ModuleResult("challenge", score=0.2, confidence=0.8, details={"reason": "challenge was issued but not reported"})
+            ch.flag("challenge_skipped", "medium", "The liveness challenge was issued but no valid result was reported.")
+            mods["challenge"] = ch
         mods["moire"] = moire.analyze(self.patches)
         mods["depth"] = depth.analyze(self.patches)
         mods["audio"] = audio.analyze(np.concatenate(self.audio_chunks) if self.audio_chunks else None)

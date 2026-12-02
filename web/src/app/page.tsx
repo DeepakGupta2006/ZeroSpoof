@@ -30,8 +30,8 @@ export default function Home() {
             <li><b>Voice clone / TTS</b> audio anti-spoofing</li>
           </ul>
           <p className="note">
-            <b>Try it:</b> allow the camera, keep your face in the oval, hold still for 10 seconds, then follow the
-            head-turn instruction. Open the <a href="/dashboard">dashboard</a> in another tab to watch the session
+            <b>Try it:</b> allow the camera, keep your face in the oval, hold still for 12 seconds, then follow the
+            three spoken steps (blink twice, turn left, turn right, in a random order). Turn your head clearly, about 30 degrees. Open the <a href="/dashboard">dashboard</a> in another tab to watch the session
             appear. Scores are shown below the preview because this build runs in dev mode.
           </p>
         </div>

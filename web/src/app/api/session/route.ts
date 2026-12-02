@@ -9,6 +9,6 @@ export const dynamic = "force-dynamic";
 export async function POST() {
   return zsFetch("/v1/sessions", {
     method: "POST",
-    body: { external_id: `demo-${Date.now()}`, challenge: true },
+    body: { external_id: `demo-${Date.now()}`, challenge: true, challenge_mode: "sequence" },
   });
 }

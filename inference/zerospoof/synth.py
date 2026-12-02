@@ -29,6 +29,8 @@ class SynthSession:
     audio: np.ndarray | None = None
     fingerprint: dict[str, Any] = field(default_factory=dict)
     challenge_window: tuple[float, float] | None = None
+    step_windows: list[tuple[float, float]] = field(default_factory=list)  # sequence challenge: one window per move
+    step_types: list[str] = field(default_factory=list)
 
 
 
@@ -84,7 +86,7 @@ def _rois(rng: np.random.Generator, n: int, kind: str, tone: float, hard: bool) 
     return out
 
 
-def _yaw_blink(rng: np.random.Generator, n: int, kind: str, challenge: str, win: tuple[float, float]):
+def _yaw_blink(rng: np.random.Generator, n: int, kind: str, moves: list[tuple[str, tuple[float, float]]], skip: set[int] | None = None):
     t = np.arange(n) / FS
     yaw = 1.2 * np.sin(2 * np.pi * rng.uniform(0.1, 0.3) * t + rng.uniform(0, 6.28)) + rng.normal(0, 0.15, n)
     blink = np.clip(rng.normal(0.05, 0.03, n), 0, 1)
@@ -93,16 +95,19 @@ def _yaw_blink(rng: np.random.Generator, n: int, kind: str, challenge: str, win:
         i = int(rng.uniform(0, n - 6))
         blink[i : i + 4] = 0.9
     responds = kind in ("genuine", "deepfake", "voice_clone")  
-    s, e = int(win[0] / 1000 * FS), int(win[1] / 1000 * FS)
     if responds:
-        if challenge in ("turn_left", "turn_right"):
-            sign = -1.0 if challenge == "turn_left" else 1.0
-            ramp = np.sin(np.linspace(0, np.pi, e - s))
-            yaw[s:e] += sign * rng.uniform(20, 32) * ramp
-        else:
-            for off in (0.8, 2.0):
-                i = s + int(off * FS)
-                blink[i : i + 4] = 0.92
+        for idx, (challenge, win) in enumerate(moves):
+            if skip and idx in skip:  # a genuine person who simply did not do this move
+                continue
+            s, e = int(win[0] / 1000 * FS), int(win[1] / 1000 * FS)
+            if challenge in ("turn_left", "turn_right"):
+                sign = -1.0 if challenge == "turn_left" else 1.0
+                ramp = np.sin(np.linspace(0, np.pi, e - s))
+                yaw[s:e] += sign * rng.uniform(20, 32) * ramp
+            else:
+                for off in (0.8, 2.0):
+                    i = s + int(off * FS)
+                    blink[i : i + 4] = 0.92
     elif kind in ("replay", "virtual_cam"):
        
         yaw += 5.0 * np.sin(2 * np.pi * 0.2 * t + 1.0)
@@ -161,14 +166,27 @@ def _voice(rng: np.random.Generator, seconds: float, kind: str, sr: int = 16000)
 
 
 
+SEQ_STEP_S = 3.6  # seconds per move in a sequence challenge
+
+
 def generate(kind: str, duration: float = 14.0, seed: int | None = None, challenge: str = "turn_left",
-             hard: bool = False, with_audio: bool = True) -> SynthSession:
+             hard: bool = False, with_audio: bool = True, steps: list[str] | None = None,
+             skip_steps: set[int] | None = None) -> SynthSession:
     assert kind in KINDS, kind
     rng = np.random.default_rng(seed)
     n = int(duration * FS)
     tone = rng.uniform(0.55, 1.15)  # skin tone / exposure variation
     brightness = rng.uniform(130, 175) * min(tone, 1.0) + 25
-    win = ((duration - 4.0) * 1000.0, (duration - 0.3) * 1000.0)
+    seq = challenge == "sequence"
+    if seq:
+        assert steps, "a sequence challenge needs steps"
+        duration = max(duration, 14.0 + len(steps) * SEQ_STEP_S)  # same still time for the pulse, then the moves
+        n = int(duration * FS)
+        base = duration - len(steps) * SEQ_STEP_S - 0.2
+        raw_steps = [((base + i * SEQ_STEP_S) * 1000.0, (base + (i + 1) * SEQ_STEP_S - 0.3) * 1000.0) for i in range(len(steps))]
+        win = (raw_steps[0][0], raw_steps[-1][1])
+    else:
+        win = ((duration - 4.0) * 1000.0, (duration - 0.3) * 1000.0)
 
     if kind == "virtual_cam": 
         loop_n = int(4.0 * FS)
@@ -181,10 +199,19 @@ def generate(kind: str, duration: float = 14.0, seed: int | None = None, challen
     t_ms = np.cumsum(dts)
    
     win = (float(t_ms[int(win[0] / 1000 * FS)]), float(t_ms[min(n - 1, int(win[1] / 1000 * FS))]))
-    yaw, blink = _yaw_blink(rng, n, kind, challenge, (win[0] - t_ms[0], win[1] - t_ms[0]))
+    if seq:
+        def to_client(x: float) -> float:
+            return float(t_ms[min(n - 1, int(x / 1000 * FS))])
+        step_client = [(to_client(a), to_client(b)) for a, b in raw_steps]
+        moves = [(k, (a - t_ms[0], b - t_ms[0])) for k, (a, b) in zip(steps, step_client)]
+    else:
+        moves = [(challenge, (win[0] - t_ms[0], win[1] - t_ms[0]))]
+    yaw, blink = _yaw_blink(rng, n, kind, moves, skip_steps)
 
     s = SynthSession(kind=kind, duration=duration)
     s.challenge_window = win
+    if seq:
+        s.step_windows, s.step_types = step_client, list(steps)
     base_noise = _pink(rng, (PATCH, PATCH))
     screen_f = rng.uniform(0.12, 0.34, 2) * rng.choice([-1, 1], 2)
     halftone_f = rng.uniform(0.22, 0.38)

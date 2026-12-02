@@ -41,6 +41,9 @@ def session_messages(s: SynthSession, nonce: str | None, batch_s: float = 0.2) -
                 msgs.append({"type": "audio", "sr": sr, "pcm": base64.b64encode(pcm).decode()})
         cur = nxt
     if nonce and s.challenge_window:
-        msgs.append({"type": "challenge", "nonce": nonce, "start": s.challenge_window[0], "end": s.challenge_window[1]})
+        msg = {"type": "challenge", "nonce": nonce, "start": s.challenge_window[0], "end": s.challenge_window[1]}
+        if s.step_windows:
+            msg["steps"] = [{"type": k, "start": a, "end": b} for k, (a, b) in zip(s.step_types, s.step_windows)]
+        msgs.append(msg)
     msgs.append({"type": "finish"})
     return msgs

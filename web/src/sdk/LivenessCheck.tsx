@@ -13,7 +13,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LivenessSession } from "./capture";
-import type { LivenessOptions, Phase, ServerUpdate, SessionInfo } from "./types";
+import { explain } from "./explain";
+import type { LivenessOptions, Phase, ServerUpdate, SessionInfo, StepInfo } from "./types";
 
 export interface LivenessCheckProps {
   createSession: () => Promise<SessionInfo>;
@@ -32,9 +33,10 @@ const CHALLENGE_TEXT: Record<string, string> = {
 
 /** What the voice says (the on-screen text is kept as is). */
 const SPEAK_CHALLENGE: Record<string, string> = {
-  turn_left: "Now slowly turn your head to your left",
-  turn_right: "Now slowly turn your head to your right",
-  blink_twice: "Now blink your eyes twice, slowly",
+  // short on purpose: the spoken prompt must not use up the time the move is judged in
+  turn_left: "Turn left",
+  turn_right: "Turn right",
+  blink_twice: "Blink twice",
 };
 const SPEAK_PHASE: Partial<Record<Phase, string>> = {
   prepare: "Look straight at the camera",
@@ -55,6 +57,8 @@ function speak(text: string) {
     /* speech is a convenience: never break the check because of it */
   }
 }
+
+const STEP_SHORT: Record<string, string> = { turn_left: "Turn left", turn_right: "Turn right", blink_twice: "Blink twice" };
 
 const PHASE_TEXT: Record<Phase, string> = {
   idle: "",
@@ -79,6 +83,8 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
   const [update, setUpdate] = useState<ServerUpdate | null>(null);
   const [result, setResult] = useState<ServerUpdate | null>(null);
   const [voice, setVoice] = useState(true);
+  const [step, setStep] = useState<StepInfo | null>(null);
+  const [steps, setSteps] = useState<string[]>([]);
 
   useEffect(
     () => () => {
@@ -88,25 +94,29 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
     [],
   );
 
-  
+  // Speak each new instruction (phase or challenge) once.
   useEffect(() => {
     if (!voice) { try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } return; }
-    const text = phase === "challenge" && challengeType ? SPEAK_CHALLENGE[challengeType] : SPEAK_PHASE[phase];
+    const kind = step?.type ?? challengeType;
+    const text = phase === "challenge" && kind ? SPEAK_CHALLENGE[kind] : SPEAK_PHASE[phase];
     if (text) speak(text);
-  }, [phase, challengeType, voice]);
+  }, [phase, challengeType, voice, step?.index]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = useCallback(async () => {
     setError(null);
     setResult(null);
     setUpdate(null);
-    if (voice) speak("Starting. Please allow the camera");
+    if (voice) speak("Starting. Please allow the camera"); // inside the click, so the browser allows speech
     try {
       const info = await createSession();
-      setChallengeType(info.challenge?.type ?? null);
+      setChallengeType(info.challenge && info.challenge.type !== "sequence" ? info.challenge.type : null);
+      setSteps(info.challenge?.steps ?? []);
+      setStep(null);
       const s = new LivenessSession(info, videoRef.current!, {
         onPhase: (p, i) => {
           setPhase(p);
           setSecondsLeft(i.secondsLeft);
+          setStep(i.step ?? null);
         },
         onUpdate: setUpdate,
         onFinal: (r) => {
@@ -130,8 +140,9 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
   }, [createSession, onComplete, onError, options, voice]);
 
   const running = phase !== "idle" && phase !== "done" && phase !== "error";
+  const kind = step?.type ?? challengeType;
   const instruction =
-    phase === "challenge" && challengeType ? CHALLENGE_TEXT[challengeType] ?? "Follow the instruction" : PHASE_TEXT[phase];
+    phase === "challenge" && kind ? CHALLENGE_TEXT[kind] ?? "Follow the instruction" : PHASE_TEXT[phase];
 
   return (
     <div className="zs-widget">
@@ -145,6 +156,19 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
           <div className="zs-banner" role="status" aria-live="polite">
             <span>{instruction}</span>
             {(phase === "hold" || phase === "challenge" || phase === "prepare") && <b>{secondsLeft}s</b>}
+          </div>
+        )}
+        {running && steps.length > 0 && (
+          <div className="zs-steps" style={{ position: "absolute", left: 8, right: 140, top: 8, display: "flex", flexWrap: "wrap", gap: 6, zIndex: 3 }}>
+            {steps.map((k, i) => {
+              const done = phase === "finishing" || (phase === "challenge" && step ? i < step.index : false);
+              const active = phase === "challenge" && step?.index === i;
+              return (
+                <span key={k} style={{ padding: "3px 8px", borderRadius: 999, fontSize: 12, background: active ? "#2563eb" : done ? "#15803d" : "rgba(0,0,0,.55)", color: "#fff", border: "1px solid rgba(255,255,255,.25)" }}>
+                  {done ? "✓ " : `${i + 1}. `}{STEP_SHORT[k] ?? k}
+                </span>
+              );
+            })}
           </div>
         )}
         {running && !face && <div className="zs-hint">Move your face into the oval</div>}
@@ -194,10 +218,27 @@ export function LivenessCheck({ createSession, onComplete, onError, options, sho
             {result.verdict === "pending" && "Inconclusive"}
           </strong>
           {typeof result.probability === "number" && <span> liveness probability {result.probability.toFixed(2)}</span>}
+          <ResultWhy verdict={result.verdict} flags={result.flags} reasons={result.reasons} />
         </div>
       )}
 
       {showDebug && (update || result) && <DebugPanel u={result ?? update!} />}
+    </div>
+  );
+}
+
+function ResultWhy({ verdict, flags, reasons }: { verdict: ServerUpdate["verdict"]; flags: ServerUpdate["flags"]; reasons?: string[] }) {
+  const ex = explain(verdict, flags, reasons);
+  return (
+    <div className="zs-why" style={{ marginTop: 8, fontSize: 14, lineHeight: 1.45 }}>
+      <p style={{ margin: "0 0 6px" }}>{ex.headline}</p>
+      {ex.items.length > 0 && (
+        <ul style={{ margin: 0, paddingLeft: 18 }}>
+          {ex.items.map((it, i) => (
+            <li key={i}><b>{it.why}</b> {it.fix}</li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -216,12 +257,27 @@ function DebugPanel({ u }: { u: ServerUpdate }) {
             <span>{name}</span>
             <div className="zs-bar"><i style={{ width: `${m.available ? m.score * 100 : 0}%` }} className={m.available ? "" : "off"} /></div>
             <em>{m.available ? m.score.toFixed(2) : "n/a"}</em>
+            {!m.available && typeof m.details?.reason === "string" && (
+              <small style={{ gridColumn: "1 / -1", opacity: 0.7 }}>why n/a: {m.details.reason}</small>
+            )}
           </div>
         ))}
       {u.modules?.rppg?.available && u.modules.rppg.details && (
         <div className="zs-pulse">
           pulse check: {String(u.modules.rppg.details.bpm)} bpm, signal {String(u.modules.rppg.details.snr_db)} dB, brightness{" "}
           {String(u.modules.rppg.details.mean_luma)}/255 (want 80-200), used: {String(u.modules.rppg.details.segment)}
+        </div>
+      )}
+      {Array.isArray((u.modules?.challenge?.details as { steps?: unknown })?.steps) && (
+        <div className="zs-pulse">
+          {((u.modules!.challenge.details as { steps: Record<string, unknown>[] }).steps).map((st, i) => (
+            <div key={i}>
+              move {i + 1}: {String(st.type)} {st.passed ? "OK" : "MISSED"}
+              {st.max_yaw_in_direction !== undefined && ` (turned ${String(st.max_yaw_in_direction)} deg, need 14)`}
+              {st.blinks !== undefined && ` (blinks seen: ${String(st.blinks)}, need 2)`}
+              {typeof st.reason === "string" && ` (${st.reason})`}
+            </div>
+          ))}
         </div>
       )}
       {u.flags?.slice(0, 4).map((f, i) => (

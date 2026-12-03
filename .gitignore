@@ -18,3 +18,6 @@ results/
 manifests/
 scores_*.csv
 fusion_*.json
+
+# Downloaded models (fetch with: python tools/get_models.py)
+inference/models/*.onnx

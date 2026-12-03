@@ -1,5 +1,7 @@
 # ZeroSpoof: Real-Time Deepfake & Liveness Firewall
 
+![ZeroSpoof banner](docs/images/banner.png)
+
 **Is the person on this call a real, live human, or a replay, a deepfake, a virtual camera or a cloned voice?**
 
 ZeroSpoof is an API plus a drop-in browser SDK that a company adds to its video call, KYC or exam flow. A short camera and microphone check returns **pass**, **review** or **fail**, together with per-detector scores, threat flags and a tamper-evident audit trail.
@@ -13,7 +15,7 @@ ZeroSpoof is an API plus a drop-in browser SDK that a company adds to its video 
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
 
-> **Project status: working prototype.** The whole pipeline runs and is tested end to end, but the detectors use classical signal processing and heuristics. **Accuracy against real attacks has not been measured yet**: the bundled evaluation report uses generated data and only validates the plumbing and latency. See [Current status and limitations](#current-status-and-limitations) before relying on it.
+> **Project status: working prototype with a first real evaluation.** The whole pipeline runs and is tested end to end (59 automated tests). The hand-built passive detectors did **not** separate real clips from attacks on a public 70-clip sample (EER 65%); a learned texture detector improved this to **EER 40% / AUC 0.755**, which is better than chance but still weak. The live guided challenge is the main protection in the demo. See [Evaluation](#evaluation) and [Current status and limitations](#current-status-and-limitations) before relying on it.
 
 ---
 
@@ -43,28 +45,31 @@ ZeroSpoof is an API plus a drop-in browser SDK that a company adds to its video 
 
 Remote hiring platforms, fintech onboarding apps, online exam portals and call centers lose money to identity spoofing. Attackers use five main techniques:
 
-| Attack | What the attacker does | ZeroSpoof counter |
-|---|---|---|
-| **Replay / screen** | Holds a phone or monitor showing a real person's video | Moiré (FFT) and screen-glare detection |
-| **Photo / mask** | Shows a printed photo or wears a mask | Texture analysis, optional depth model |
-| **Face-swap deepfake** | Uses a real-time face filter | Pulse (rPPG) consistency, random challenge-response |
-| **Virtual camera** | Feeds fake video through OBS or similar | Device and driver checks, frame-timing analysis, loop detection |
-| **Voice clone / TTS** | Plays a synthetic voice | Audio anti-spoofing features (model-ready) |
+| Attack                 | What the attacker does                                 | ZeroSpoof counter                                               |
+| ---------------------- | ------------------------------------------------------ | --------------------------------------------------------------- |
+| **Replay / screen**    | Holds a phone or monitor showing a real person's video | Moiré (FFT) and screen-glare detection                          |
+| **Photo / mask**       | Shows a printed photo or wears a mask                  | Texture analysis, optional depth model                          |
+| **Face-swap deepfake** | Uses a real-time face filter                           | Pulse (rPPG) consistency, random challenge-response             |
+| **Virtual camera**     | Feeds fake video through OBS or similar                | Device and driver checks, frame-timing analysis, loop detection |
+| **Voice clone / TTS**  | Plays a synthetic voice                                | Audio anti-spoofing features (model-ready)                      |
 
 ---
 
 ## Features
 
 **Detection**
+
 - **Pulse detection (rPPG).** Extracts a heartbeat signal from skin colour with the POS method and checks that it is steady and consistent across forehead and cheeks. Motion-aware: it measures the pulse only while the head is still.
 - **Moiré and glare detection.** FFT analysis of face crops to catch a camera filming a screen or a printed halftone.
 - **Depth and texture check.** Optional monocular depth model (ONNX) to confirm the face is 3D.
-- **Challenge-response.** A random instruction (turn left, turn right, blink twice) that a pre-recorded video cannot answer.
+- **Challenge-response.** A random instruction (turn left, turn right, blink twice) that a pre-recorded video cannot answer. Choose a single move or a sequence of three moves, with spoken prompts, per-move progress and a plain-language explanation of every verdict.
+- **Learned texture detector (offline).** Texture, colour, sharpness, noise and frequency features of the face crop with a logistic regression, evaluated with video-grouped cross-validation (`evaluation/learned_detector.py`).
 - **Virtual-camera and tamper detection.** Camera labels, browser API tampering, headless or automated browsers, too-regular frame timing, frozen frames and looped clips.
 - **Voice anti-spoofing.** Spectral features for synthetic speech, with a drop-in slot for an AASIST or RawNet2 ONNX model.
 - **Transparent score fusion.** A small logistic model plus explicit rules. Every verdict lists its reasons.
 
 **Product and platform**
+
 - Drop-in `<LivenessCheck />` React component with an explicit consent step.
 - Browser-side preprocessing with WebAssembly (MediaPipe): raw video never leaves the device.
 - Go WebSocket gateway for many concurrent sessions, with origin allow-list, rate limits and keep-alive.
@@ -73,6 +78,8 @@ Remote hiring platforms, fintech onboarding apps, online exam portals and call c
 - **API keys, rate limiting and replay protection**, plus usage metering per 1,000 checks.
 - **Hash-chained, append-only audit log** (verifiable through the API).
 - Camera-free **simulator** and an **offline video scorer** for testing.
+- **Dataset tooling**: build a manifest, score a whole dataset, record your own labelled clips, and evaluate with held-out splits and cross-dataset tests.
+- **Hardening**: webhook SSRF guard, telemetry replay detection, strict input validation.
 - Evaluation tooling for **APCER, BPCER, ACER, EER and latency**, plus fusion training.
 - Docker Compose for the full stack.
 
@@ -80,11 +87,11 @@ Remote hiring platforms, fintech onboarding apps, online exam portals and call c
 
 ## Screenshots
 
-> Add your own images to `docs/images/` and keep these lines. The files are not included in the repository by default.
+| Live demo result (all 3 moves passed) | Dashboard (simulated sessions) |
+| ------------------------------------- | ------------------------------ |
+| ![Demo](docs/images/demo.png)         | ![Dashboard](docs/images/dashboard.png) |
 
-| Live demo | Dashboard |
-|---|---|
-| ![Demo](docs/images/demo.png) | ![Dashboard](docs/images/dashboard.png) |
+The dashboard screenshot shows sessions created by the built-in simulator (`tools/simulate_client.py`), not real users.
 
 ---
 
@@ -101,14 +108,14 @@ Remote hiring platforms, fintech onboarding apps, online exam portals and call c
 
 ### 2. Detectors
 
-| Module | Idea | File |
-|---|---|---|
-| `rppg` | Pulse from skin colour (POS), steadiness over time, coherence across regions | `inference/zerospoof/detectors/rppg.py` |
-| `moire` | FFT peaks from screen or print patterns, glare blobs | `detectors/moire.py` |
-| `depth` | Is the face 3D? (needs optional ONNX model) | `detectors/depth.py` |
-| `challenge` | Did the user perform the random head turn or blink? | `detectors/challenge.py` |
-| `fingerprint` / `stream` | Virtual camera labels, tampered APIs, frame timing, loops | `detectors/fingerprint.py` |
-| `audio` | Synthetic-speech cues, or an ONNX model if provided | `detectors/audio.py` |
+| Module                   | Idea                                                                         | File                                    |
+| ------------------------ | ---------------------------------------------------------------------------- | --------------------------------------- |
+| `rppg`                   | Pulse from skin colour (POS), steadiness over time, coherence across regions | `inference/zerospoof/detectors/rppg.py` |
+| `moire`                  | FFT peaks from screen or print patterns, glare blobs                         | `detectors/moire.py`                    |
+| `depth`                  | Is the face 3D? (needs optional ONNX model)                                  | `detectors/depth.py`                    |
+| `challenge`              | Did the user perform the random head turn or blink?                          | `detectors/challenge.py`                |
+| `fingerprint` / `stream` | Virtual camera labels, tampered APIs, frame timing, loops                    | `detectors/fingerprint.py`              |
+| `audio`                  | Synthetic-speech cues, or an ONNX model if provided                          | `detectors/audio.py`                    |
 
 Every module returns a **score** (1 = looks live) and a **confidence**. Modules without enough data are ignored instead of guessed.
 
@@ -121,11 +128,11 @@ Every module returns a **score** (1 = looks live) and a **confidence**. Modules 
 - A **pass** needs both a screen/print check and at least one liveness cue.
 - If the browser could not load face tracking, the challenge cannot be judged, so the session ends in **review**, never **pass**.
 
-| Fused probability | Verdict | Suggested action |
-|---|---|---|
-| 0.70 or higher | **pass** | Let the user continue |
-| 0.40 to 0.70 | **review** | Human check, or ask the user to retry |
-| below 0.40 | **fail** | Block |
+| Fused probability | Verdict    | Suggested action                      |
+| ----------------- | ---------- | ------------------------------------- |
+| 0.70 or higher    | **pass**   | Let the user continue                 |
+| 0.40 to 0.70      | **review** | Human check, or ask the user to retry |
+| below 0.40        | **fail**   | Block                                 |
 
 Thresholds are configurable (`ZS_PASS_T`, `ZS_FAIL_T`).
 
@@ -133,15 +140,15 @@ Thresholds are configurable (`ZS_PASS_T`, `ZS_FAIL_T`).
 
 ## Tech stack
 
-| Layer | Technology |
-|---|---|
-| **Frontend / SDK** | Next.js 14, React 18, TypeScript, MediaPipe Tasks Vision (WebAssembly), Web Audio (AudioWorklet), WebSocket |
-| **Ingestion gateway** | Go 1.22, `gorilla/websocket` |
-| **Inference service** | Python 3.10+, FastAPI, Uvicorn, NumPy, SciPy, Pydantic |
+| Layer                 | Technology                                                                                                                                                        |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Frontend / SDK**    | Next.js 14, React 18, TypeScript, MediaPipe Tasks Vision (WebAssembly), Web Audio (AudioWorklet), WebSocket                                                       |
+| **Ingestion gateway** | Go 1.22, `gorilla/websocket`                                                                                                                                      |
+| **Inference service** | Python 3.10+, FastAPI, Uvicorn, NumPy, SciPy, Pydantic                                                                                                            |
 | **State and storage** | Redis (live sessions, rate limits, one-time tokens), PostgreSQL 16 (audit log, keys, webhooks, usage), SQLite for zero-setup local dev, SQLAlchemy 2.0, psycopg 3 |
-| **Optional models** | ONNX Runtime (depth model, AASIST/RawNet2 audio model) |
-| **Security** | HMAC-signed tokens and webhooks, hashed API keys, rate limiting, replay protection, hash-chained audit log |
-| **Tooling** | pytest, Docker and Docker Compose, TypeScript type checking |
+| **Optional models**   | ONNX Runtime (depth model, AASIST/RawNet2 audio model)                                                                                                            |
+| **Security**          | HMAC-signed tokens and webhooks, hashed API keys, rate limiting, replay protection, hash-chained audit log                                                        |
+| **Tooling**           | pytest, Docker and Docker Compose, TypeScript type checking                                                                                                       |
 
 ---
 
@@ -175,6 +182,7 @@ ZeroSpoof/
 ├── docker-compose.yml          # postgres + redis + inference + gateway + web
 ├── .env.example                # copy to .env for Docker Compose
 ├── .gitignore
+├── .github/workflows/ci.yml    # CI: backend tests, gateway vet, web type-check
 │
 ├── inference/                  # Python: detectors, fusion, REST API, WebSocket ingest
 │   ├── Dockerfile
@@ -230,27 +238,44 @@ ZeroSpoof/
 │
 ├── evaluation/                 # APCER / BPCER / EER / latency, fusion training
 │   ├── evaluate.py
+│   ├── apply_fusion.py         # re-fuse scored videos with chosen weights (cross-dataset tests)
 │   ├── train_fusion.py
+│   ├── learned_detector.py     # learned texture detector, video-grouped cross-validation
+│   ├── make_charts.py
 │   ├── report.md
 │   └── README.md
 │
 ├── tools/
 │   ├── simulate_client.py      # act as the browser, no camera needed
 │   ├── video_to_session.py     # score a real video file offline
+│   ├── make_manifest.py        # list a dataset's videos with labels and splits
+│   ├── run_dataset.py          # score a whole dataset
+│   ├── record_clips.py         # record your own labelled clips with a webcam
+│   ├── doctor.py               # self-check of the setup
 │   ├── webhook_receiver.py     # example signed-webhook receiver
 │   ├── train_audio_baseline.py # train a baseline audio model
 │   └── get_models.py           # fetch the optional depth model
 │
 ├── scripts/dev.sh              # one-command local dev (macOS / Linux)
+├── scripts/start.ps1           # one-command local dev (Windows PowerShell)
 └── docs/
     ├── API.md                  # endpoints, webhooks, WebSocket protocol
     ├── MODELS.md               # how to add and train models
+    ├── TRAINING.md             # training the fusion layer
+    ├── DATASETS.md             # datasets, own recordings, step-by-step evaluation
     └── PRIVACY.md              # data handling and compliance notes
 ```
 
 ---
 
 ## Getting started
+
+Get the code first:
+
+```bash
+git clone https://github.com/DeepakGupta2006/ZeroSpoof.git
+cd ZeroSpoof
+```
 
 You need **Python 3.10+** and **Node.js 18+** (22 recommended). Go 1.22+ is only needed for the optional gateway. Redis and PostgreSQL are optional: without them the service uses an in-memory store and a local SQLite file.
 
@@ -267,6 +292,8 @@ python -m venv .venv
 pip install -r requirements.txt
 uvicorn zerospoof.main:app --port 8000
 ```
+
+Shortcut for Windows: from the project folder, `powershell -ExecutionPolicy Bypass -File scripts\start.ps1 -Demo` starts the backend and the web app (the `-Demo` switch is for demos only; see `ZS_DEMO_RELAX`).
 
 If PowerShell blocks the activate script, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` first. Check http://localhost:8000/health shows `"ok": true`.
 
@@ -297,12 +324,12 @@ docker compose up --build
 
 ### Then
 
-| URL | What |
-|---|---|
-| http://localhost:3000 | Live demo with your webcam |
-| http://localhost:3000/dashboard | Dashboard |
-| http://localhost:8000/docs | Interactive API docs |
-| http://localhost:8080/metrics | Gateway counters (only if the gateway runs) |
+| URL                             | What                                        |
+| ------------------------------- | ------------------------------------------- |
+| http://localhost:3000           | Live demo with your webcam                  |
+| http://localhost:3000/dashboard | Dashboard                                   |
+| http://localhost:8000/docs      | Interactive API docs                        |
+| http://localhost:8080/metrics   | Gateway counters (only if the gateway runs) |
 
 ### Run a check
 
@@ -352,24 +379,26 @@ curl -X POST http://localhost:8000/v1/sessions \
 
 ```tsx
 <LivenessCheck
-  createSession={() => fetch("/api/session", { method: "POST" }).then(r => r.json())}
+  createSession={() =>
+    fetch("/api/session", { method: "POST" }).then((r) => r.json())
+  }
   onComplete={(r) => console.log(r.verdict)}
 />
 ```
 
 Never trust a verdict that only the browser reported: read the final verdict from a webhook or from `GET /v1/sessions/{id}`.
 
-| Endpoint | Purpose |
-|---|---|
-| `POST /v1/sessions` | Create a session and get a client token |
+| Endpoint                                    | Purpose                                                   |
+| ------------------------------------------- | --------------------------------------------------------- |
+| `POST /v1/sessions`                         | Create a session and get a client token                   |
 | `GET /v1/sessions`, `GET /v1/sessions/{id}` | List sessions, or get one with scores, flags and timeline |
-| `GET /v1/sessions/{id}/audit` | Audit entries for a session |
-| `POST/GET/DELETE /v1/webhooks` | Manage signed webhooks |
-| `GET /v1/usage` | Checks this month and estimated bill |
-| `POST /v1/keys` (admin) | Create a customer API key |
-| `GET /v1/audit/verify` (admin) | Verify the whole audit hash chain |
-| `GET /health` | Health check |
-| `WS /ws?token=...` | Streaming endpoint used by the SDK |
+| `GET /v1/sessions/{id}/audit`               | Audit entries for a session                               |
+| `POST/GET/DELETE /v1/webhooks`              | Manage signed webhooks                                    |
+| `GET /v1/usage`                             | Checks this month and estimated bill                      |
+| `POST /v1/keys` (admin)                     | Create a customer API key                                 |
+| `GET /v1/audit/verify` (admin)              | Verify the whole audit hash chain                         |
+| `GET /health`                               | Health check                                              |
+| `WS /ws?token=...`                          | Streaming endpoint used by the SDK                        |
 
 Full details, the webhook signature check and the WebSocket protocol are in [docs/API.md](docs/API.md).
 
@@ -379,19 +408,20 @@ Full details, the webhook signature check and the WebSocket protocol are in [doc
 
 Environment variables for the inference service (all optional in development):
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `ZS_ENV` | `dev` | `prod` refuses default secrets, disables dev keys, hides detailed scores from the browser, and refuses demo mode |
-| `DATABASE_URL` | local SQLite file | e.g. `postgresql://user:pass@host:5432/db` |
-| `REDIS_URL` | empty (in-memory) | e.g. `redis://host:6379/0` |
-| `ZS_ADMIN_KEY`, `ZS_DEV_API_KEY` | public dev keys | Bootstrap keys (development only) |
-| `ZS_TOKEN_SECRET` | dev value | Signs client tokens. **Change it** |
-| `ZS_PUBLIC_WS_URL` | `ws://localhost:8000/ws` | Where browsers connect |
-| `ZS_PASS_T`, `ZS_FAIL_T` | `0.70`, `0.40` | Verdict thresholds |
-| `ZS_MIN_SECONDS` | `8` | Minimum streamed time before a verdict |
-| `ZS_MODELS_DIR` | `inference/models` | Optional ONNX models and trained fusion weights |
-| `ZS_DEMO_RELAX` | `0` | **Demo only.** Ignores an inconclusive pulse instead of capping the verdict at *review*. Weakens the face-swap defence |
-| `ZS_BASE_PRICE`, `ZS_INCLUDED_CHECKS`, `ZS_PRICE_PER_1000` | `49`, `1000`, `25` | Illustrative billing |
+| Variable                                                   | Default                  | Meaning                                                                                                                |
+| ---------------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `ZS_ENV`                                                   | `dev`                    | `prod` refuses default secrets, disables dev keys, hides detailed scores from the browser, and refuses demo mode       |
+| `DATABASE_URL`                                             | local SQLite file        | e.g. `postgresql://user:pass@host:5432/db`                                                                             |
+| `REDIS_URL`                                                | empty (in-memory)        | e.g. `redis://host:6379/0`                                                                                             |
+| `ZS_ADMIN_KEY`, `ZS_DEV_API_KEY`                           | public dev keys          | Bootstrap keys (development only)                                                                                      |
+| `ZS_TOKEN_SECRET`                                          | dev value                | Signs client tokens. **Change it**                                                                                     |
+| `ZS_PUBLIC_WS_URL`                                         | `ws://localhost:8000/ws` | Where browsers connect                                                                                                 |
+| `ZS_PASS_T`, `ZS_FAIL_T`                                   | `0.70`, `0.40`           | Verdict thresholds                                                                                                     |
+| `ZS_MIN_SECONDS`                                           | `8`                      | Minimum streamed time before a verdict                                                                                 |
+| `ZS_MODELS_DIR`                                            | `inference/models`       | Optional ONNX models and trained fusion weights                                                                        |
+| `ZS_DEMO_RELAX`                                            | `0`                      | **Demo only.** Ignores an inconclusive pulse instead of capping the verdict at _review_. Weakens the face-swap defence |
+| `ZS_ALLOW_PRIVATE_WEBHOOKS`                                | `0`                      | Development only. Allows webhook URLs that point to private or local addresses (blocked by default to prevent SSRF)    |
+| `ZS_BASE_PRICE`, `ZS_INCLUDED_CHECKS`, `ZS_PRICE_PER_1000` | `49`, `1000`, `25`       | Illustrative billing                                                                                                   |
 
 Gateway: `UPSTREAM_WS`, `ZS_ALLOWED_ORIGINS`, `GATEWAY_LISTEN`, `GATEWAY_MAX_CONNS`, `GATEWAY_MAX_MSGS_PER_SEC`.
 Web: see `web/.env.example`.
@@ -421,13 +451,67 @@ The backend tests cover the detectors, the REST API, the WebSocket flow, replay 
 - **BPCER** (genuine users wrongly rejected)
 - **ACER**, **EER**, and **decision latency**
 
-The bundled report is on **generated data**. It validates the pipeline and measures speed (about 100 ms per full-session decision on one CPU thread), but says nothing about real-world accuracy. To measure real accuracy:
+The bundled synthetic report validates the pipeline and measures speed (about 100 ms per full-session decision on one CPU thread). It says nothing about real-world accuracy. The results below come from real videos.
 
-1. Get public datasets (licences and request forms apply): Replay-Attack, CASIA-FASD, OULU-NPU (screen and print), FaceForensics++, Celeb-DF (deepfakes), UBFC-rPPG, PURE (pulse), ASVspoof, WaveFake, In-the-Wild (audio).
-2. Score each clip with `tools/video_to_session.py`.
-3. Report with `evaluate.py --scores`, and train on one dataset and test on another (cross-dataset).
+### Test set
 
-Step-by-step instructions are in [evaluation/README.md](evaluation/README.md). Do not redistribute the datasets.
+The [Training Data Pro web-camera liveness sample](https://huggingface.co/datasets/TrainingDataPro/web-camera-face-liveness-detection) from Hugging Face: 70 webcam videos, 10 real and 60 attacks (10 each of mask, silicone, outline, print, print_cut and monitor replay). Method: `tools/run_dataset.py` scored every video, `evaluation/apply_fusion.py` fused the module scores with the built-in default weights, and `evaluation/evaluate.py` computed the metrics. No training was done on this sample.
+
+### Result 1: passive hand-built detectors (default weights)
+
+| Metric | Value |
+|---|---|
+| BPCER (accept if p >= 0.70) | 100.0% (10 of 10 real clips rejected) |
+| APCER, worst attack type (outline) | 20.0% |
+| ACER | 60.0% |
+| EER | 65.0% at p = 0.37 |
+
+The low APCER is not a success: almost every clip is rejected, so attacks rarely pass either. An EER above 50% means the scores do not separate the classes.
+
+Mean module scores, real versus attack:
+
+| Module | Real | Attack | Reading |
+|---|---|---|---|
+| rppg (pulse) | 0.01 | 0.05 | No pulse signal in either class |
+| moire | 0.83 | 0.91 | Slightly inverted: attacks look more genuine |
+| depth | 0.49 | 0.49 | Neutral by design |
+| stream | 1.00 | 1.00 | No information on offline files |
+
+Why: the pulse check needs several seconds of steady, lightly compressed video; the moire and glare checks target screen replays on good video, not masks, cut-outs or low-resolution prints; and offline files have no head-turn challenge, so a real offline clip cannot reach PASS.
+
+### Result 2: learned texture detector
+
+Because the hand-built detectors failed on this data, `evaluation/learned_detector.py` learns the difference from the data. It extracts uniform LBP texture, colour, sharpness, noise, frequency-band and highlight features from the face crop and trains a logistic regression. Evaluation uses 5-fold cross-validation repeated 5 times, split by video (never by frame), so every clip is scored only by models that never saw it.
+
+| Metric | Hand-built detectors | Learned detector |
+|---|---|---|
+| EER | 65% | 40% |
+| Video-level AUC | about 0.35 (inverted) | 0.755 |
+| BPCER at p >= 0.5 | 100% | 50% |
+| APCER, worst type (mask) | 20% | 30% |
+
+AUC by attack type, genuine versus attack: monitor 0.86, print_cut 0.84, print 0.80, silicone 0.72, outline 0.71, mask 0.60.
+
+Checks: treating every video as its own group gives the same AUC (0.755). A gradient-boosting model scored lower (0.665), so logistic regression is the default.
+
+### Reading these results honestly
+
+- The learned detector separates real from attack better than chance, but an EER of 40% is not production-grade. Masks are the weakest case.
+- Only 10 real videos, one dataset and no held-out test set: treat every number as roughly plus or minus 10 points.
+- The offline test cannot measure the live head-turn challenge, which is the main protection in the demo.
+
+### Reproduce
+
+```powershell
+python tools\make_manifest.py datasets\liveness_sample\files --dataset hf_sample --out manifests\hf_sample.csv --bonafide "(^|[\\/])real[\\/]" --attack "mask=(^|[\\/])mask[\\/]" --attack "monitor=(^|[\\/])monitor[\\/]" --attack "outline=(^|[\\/])outline[\\/]" --attack "print=(^|[\\/])print[\\/]" --attack "print_cut=(^|[\\/])print_cut[\\/]" --attack "silicone=(^|[\\/])silicone[\\/]"
+python tools\run_dataset.py manifests\hf_sample.csv --out results\hf_sample.csv --workers 2
+python evaluation\apply_fusion.py --csv results\hf_sample.csv --out scores_hf_default.csv
+python evaluation\evaluate.py --scores scores_hf_default.csv
+python evaluation\learned_detector.py --manifest manifests\hf_sample.csv --out scores_learned.csv
+python evaluation\evaluate.py --scores scores_learned.csv --thr 0.5
+```
+
+Further datasets (Replay-Attack, OULU-NPU, CASIA-FASD, FaceForensics++, Celeb-DF, UBFC-rPPG, PURE, ASVspoof, WaveFake, In-the-Wild) need access requests and carry their own licences. Step-by-step instructions, including recording your own clips, are in [docs/DATASETS.md](docs/DATASETS.md) and [evaluation/README.md](evaluation/README.md). Do not redistribute the datasets.
 
 ---
 
@@ -450,67 +534,50 @@ Biometric data is sensitive. Have a lawyer review GDPR, India's DPDP Act and Ill
 
 **Known limitations:**
 
-- **No real-world accuracy numbers yet.** It has not been evaluated on real attacks or public datasets.
+- **Accuracy is modest.** On a 70-clip public sample the learned texture detector reaches EER 40% (AUC 0.755), and the hand-built passive detectors alone did not beat chance. Masks are the weakest case. The live challenge is the main protection; more data and cross-dataset tests are needed.
 - **Pulse detection is weak on ordinary webcams.** It depends on lighting and compression, and often returns no reliable pulse. Demo mode (`ZS_DEMO_RELAX=1`) ignores that case; do not describe results obtained with it as pulse-verified.
 - **Voice and deepfake detection are heuristic.** A real voice detector needs a trained model such as AASIST on ASVspoof.
-- **Photo and mask defence is partial** without the optional depth model.
+- **Photo and mask defence is partial.** The optional depth model can only lower a verdict, because a photo of a face still looks 3-D to it.
 - **A live face-swap attacker can perform the challenge.** Deepfake detection is an arms race and needs continuous retraining.
 - **Client-side signals can be forged** by someone who controls the browser, so the server also checks the signals themselves.
-- **Docker setup is untested.**
+- **Docker setup and the Go gateway are untested** in the authoring environment.
 
 ---
 
 ## Roadmap
 
-- [ ] Evaluate on real datasets and publish APCER / BPCER / EER with a cross-dataset table
+- [x] Evaluate on a real public sample and publish APCER / BPCER / EER (see Evaluation)
+- [ ] Add a cross-dataset table (train on one dataset, test on another) and more genuine clips
 - [ ] Train an audio anti-spoofing model (AASIST / RawNet2) and export to ONNX
 - [ ] Add a deep rPPG model (PhysNet or TS-CAN)
 - [ ] Test against compression (Zoom/Meet-like) and measure bias across skin tones and lighting
 - [ ] Add blending-artifact detection for face swaps
-- [ ] Batch dataset-scoring tool
+- [x] Batch dataset-scoring tool (`tools/run_dataset.py`)
 - [ ] Self-host the MediaPipe files, and add production deployment guides
-- [ ] GitHub Actions CI
+- [x] GitHub Actions CI workflow (`.github/workflows/ci.yml`: backend tests, gateway, web)
 
 ---
 
 ## Troubleshooting
 
-| Symptom | Fix |
-|---|---|
-| `requirements.txt` not found | Run `cd inference` first |
-| Camera unavailable | Use `http://localhost:3000` (not an IP address) or HTTPS, and allow the camera |
-| "Could not reach the ZeroSpoof server" | Backend is not running, or `ZS_PUBLIC_WS_URL` points to a gateway that is not running |
-| Result is always **fail** | Check the flags under the preview or in the dashboard. Usually the head turn was too small or too late |
-| Result is **review** with "no reliable pulse" | Use bright light in front of you and stay still for the first 10 seconds |
-| Face tracker never loads | The MediaPipe files download from a CDN; check your network. The session then ends in *review* |
-| Dashboard says "Cannot reach the ZeroSpoof API" | Start the backend; check `ZEROSPOOF_API_URL` in `web/.env.local` |
-| `video_to_session.py` fails on `CascadeClassifier` | Install OpenCV 4.x: `pip install "opencv-python-headless<5"` |
-| Red crosses on the folder in File Explorer | OneDrive sync problem with `.venv` or `node_modules`; keep the project outside OneDrive |
+| Symptom                                            | Fix                                                                                                    |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `requirements.txt` not found                       | Run `cd inference` first                                                                               |
+| Camera unavailable                                 | Use `http://localhost:3000` (not an IP address) or HTTPS, and allow the camera                         |
+| "Could not reach the ZeroSpoof server"             | Backend is not running, or `ZS_PUBLIC_WS_URL` points to a gateway that is not running                  |
+| Result is always **fail**                          | Check the flags under the preview or in the dashboard. Usually the head turn was too small or too late |
+| Result is **review** with "no reliable pulse"      | Use bright light in front of you and stay still for the first 10 seconds                               |
+| Face tracker never loads                           | The MediaPipe files download from a CDN; check your network. The session then ends in _review_         |
+| Dashboard says "Cannot reach the ZeroSpoof API"    | Start the backend; check `ZEROSPOOF_API_URL` in `web/.env.local`                                       |
+| `video_to_session.py` fails on `CascadeClassifier` | Install OpenCV 4.x: `pip install "opencv-python-headless<5"`                                           |
+| Red crosses on the folder in File Explorer         | OneDrive sync problem with `.venv` or `node_modules`; keep the project outside OneDrive                |
 
 ---
 
 ## License and author
 
-Released under the **MIT License** (add a `LICENSE` file to the repository root to activate it).
+Released under the **MIT License** (see `LICENSE`).
 
 Built by **Deepak**.
 
 **References:** Wang et al., "Algorithmic Principles of Remote PPG" (POS method, 2017); ISO/IEC 30107-3 (presentation attack detection testing); datasets and models as listed above, each under its own licence.
-
-## Quick start on Windows, self-check and charts
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start.ps1 -Demo     # backend + web + browser (drop -Demo for strict mode)
-.\inference\.venv\Scripts\python.exe tools\doctor.py                  # plain-words self-check when something fails
-python evaluation\make_charts.py --n 30 --out evaluation\charts       # APCER and score-distribution charts (needs matplotlib)
-```
-
-The result card explains each verdict in plain English and says what to do next (`web/src/sdk/explain.ts`). Charts made from generated data are labelled as such; use `--scores` with a real dataset results CSV for real numbers.
-
-## Guided challenge (blink, turn left, turn right)
-
-The demo asks for all three moves in a random order, with a spoken prompt, a countdown and a checklist for each step. The server checks each move in its own time window (`challenge_mode: "sequence"`, see `docs/API.md`). A session that never reports its challenge cannot pass (`challenge_skipped`).
-
-Why a module can show `n/a` (the debug panel now says why): **pulse** needs about 6-8 s of still, well-lit video; **audio** needs a microphone with some sound; **depth** needs `python tools/get_models.py` (MiDaS ONNX). `tools/doctor.py` checks the last one for you.
-
-**Measuring accuracy:** `docs/DATASETS.md` is a beginner step-by-step (record your own test clips, or use Replay-Attack/OULU-NPU), and `tools/record_clips.py` records and labels clips for you.

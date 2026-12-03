@@ -512,3 +512,5 @@ The result card explains each verdict in plain English and says what to do next 
 The demo asks for all three moves in a random order, with a spoken prompt, a countdown and a checklist for each step. The server checks each move in its own time window (`challenge_mode: "sequence"`, see `docs/API.md`). A session that never reports its challenge cannot pass (`challenge_skipped`).
 
 Why a module can show `n/a` (the debug panel now says why): **pulse** needs about 6-8 s of still, well-lit video; **audio** needs a microphone with some sound; **depth** needs `python tools/get_models.py` (MiDaS ONNX). `tools/doctor.py` checks the last one for you.
+
+**Measuring accuracy:** `docs/DATASETS.md` is a beginner step-by-step (record your own test clips, or use Replay-Attack/OULU-NPU), and `tools/record_clips.py` records and labels clips for you.

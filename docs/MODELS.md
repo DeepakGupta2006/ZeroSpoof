@@ -24,7 +24,9 @@ Evaluate across corpora (train ASVspoof, test In-the-Wild). Voice-spoof detector
 
 ## 3. Depth (photo / mask defence)
 
-`pip install onnxruntime` then `python tools/get_models.py` downloads MiDaS-small ONNX to `inference/models/depth.onnx`. Any monocular depth ONNX with NCHW float32 RGB input works. If the download is blocked, fetch the file by hand and save it under that name.
+`pip install onnxruntime` then `python tools/get_models.py` downloads MiDaS-small ONNX to `inference/models/depth.onnx`. Any monocular depth ONNX with NCHW float32 RGB input works.
+
+**What it can and cannot do (measured with the real MiDaS-small model):** a photo of a face scores as 3-D just like a real face, because the network recognises the face in the picture. So depth cannot catch photo attacks on its own. It is therefore only allowed to LOWER a verdict (a flat, featureless surface), never to raise one, and it is not counted as a liveness cue. Photo and screen attacks are caught by the moire/glare check and the challenge-response instead. If the download is blocked, fetch the file by hand and save it under that name.
 
 ## 4. rPPG
 

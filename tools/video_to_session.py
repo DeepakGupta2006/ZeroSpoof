@@ -37,7 +37,7 @@ def read_video(path: str, max_seconds: float):
 
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
-        sys.exit(f"cannot open video: {path}")
+        raise RuntimeError(f"cannot open video: {path}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     box = None
@@ -86,6 +86,27 @@ def read_audio(path: str):
     return sr, x
 
 
+def score_video(video: str, audio: str | None = None, max_seconds: float = 30.0):
+    """Run one video (and an optional WAV) through the pipeline. Returns (result dict, n_frames, fps).
+    Used by this script and by tools/run_dataset.py."""
+    frames, patches, fps = read_video(video, max_seconds)
+    if not frames:
+        raise RuntimeError(f"no frames could be read from: {video}")
+    live = LiveSession("offline", "offline", None, offline=True)
+    for k in range(0, len(frames), 100):
+        live.add_video({"frames": frames[k : k + 100], "patches": []})
+    live.add_video({"frames": [], "patches": patches[:20]})
+    for k in range(20, len(patches), 20):
+        live.add_video({"frames": [], "patches": patches[k : k + 20]})
+    if audio:
+        sr, x = read_audio(audio)
+        pcm = (np.clip(x, -1, 1) * 32767).astype("<i2")
+        step = sr  # 1 s chunks
+        for k in range(0, len(pcm), step):
+            live.add_audio({"sr": sr, "pcm": base64.b64encode(pcm[k : k + step].tobytes()).decode()})
+    return live.analyze(final=True), len(frames), fps
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("video")
@@ -97,22 +118,11 @@ def main() -> None:
     ap.add_argument("--modules-csv", help="append per-module scores here (for train_fusion.py --csv)")
     a = ap.parse_args()
 
-    frames, patches, fps = read_video(a.video, a.max_seconds)
-    live = LiveSession("offline", "offline", None, offline=True)
-    for k in range(0, len(frames), 100):
-        live.add_video({"frames": frames[k : k + 100], "patches": []})
-    live.add_video({"frames": [], "patches": patches[:20]})
-    for k in range(20, len(patches), 20):
-        live.add_video({"frames": [], "patches": patches[k : k + 20]})
-    if a.audio:
-        sr, x = read_audio(a.audio)
-        pcm = (np.clip(x, -1, 1) * 32767).astype("<i2")
-        step = sr  # 1 s chunks
-        for k in range(0, len(pcm), step):
-            live.add_audio({"sr": sr, "pcm": base64.b64encode(pcm[k : k + step].tobytes()).decode()})
-
-    res = live.analyze(final=True)
-    print(f"video: {len(frames)} frames @ {fps:.1f} fps ({res['elapsed_s']} s)")
+    try:
+        res, n_frames, fps = score_video(a.video, a.audio, a.max_seconds)
+    except RuntimeError as e:
+        sys.exit(str(e))
+    print(f"video: {n_frames} frames @ {fps:.1f} fps ({res['elapsed_s']} s)")
     print(f"verdict: {res['verdict'].upper()}   liveness probability: {res['probability']:.2f}")
     for n, m in res["modules"].items():
         state = f"score {m['score']:.2f} (conf {m['confidence']:.2f})" if m["available"] else f"unavailable: {m['details'].get('reason', '')}"

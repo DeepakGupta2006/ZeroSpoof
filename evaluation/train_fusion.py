@@ -46,14 +46,17 @@ def fit_logreg(x: np.ndarray, y: np.ndarray, l2: float = 0.05, iters: int = 4000
         p = 1 / (1 + np.exp(-z))
         g = p - y
         w -= lr * (x.T @ g / len(y) + l2 * w)
+        w = np.maximum(w, 0.0)  # a detector's higher score must never count as MORE likely an attack
         b -= lr * g.mean()
     return w, float(b)
 
 
-def load_csv(path: str):
+def load_csv(path: str, filters: list[tuple[str, str]] | None = None):
     xs, ys = [], []
-    with open(path) as f:
+    with open(path, newline="") as f:
         for row in csv.DictReader(f):
+            if filters and any(row.get(k, "") != v for k, v in filters):
+                continue
             sc = {}
             for m in MODULES:
                 s, c = row.get(m, ""), row.get(f"{m}_conf", "")
@@ -61,18 +64,34 @@ def load_csv(path: str):
                     sc[m] = (float(s), float(c))
             xs.append(row_features(sc))
             ys.append(1.0 if row["label"] == "bonafide" else 0.0)
-    return np.array(xs), np.array(ys)
+    if not xs:
+        sys.exit("no rows left after --filter (check the column name and value)")
+    x, y = np.array(xs), np.array(ys)
+    n_bona, n_att = int(y.sum()), int(len(y) - y.sum())
+    print(f"training rows: {n_bona} bonafide, {n_att} attack")
+    if min(n_bona, n_att) == 0:
+        sys.exit("need both bonafide and attack rows to train")
+    if min(n_bona, n_att) < 30:
+        print("WARNING: fewer than 30 rows in one class. The weights will be unreliable; report that honestly.")
+    return x, y
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv")
+    ap.add_argument("--filter", action="append", default=[], metavar="COLUMN=VALUE",
+                    help="train only on matching rows, e.g. --filter split=train (repeatable)")
     ap.add_argument("--synthetic", type=int, default=0, help="sessions per kind")
     ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "inference" / "models" / "fusion.json"))
     a = ap.parse_args()
 
     if a.csv:
-        x, y = load_csv(a.csv)
+        filt = []
+        for item in a.filter:
+            if "=" not in item:
+                ap.error(f"--filter needs COLUMN=VALUE, got: {item}")
+            filt.append(tuple(item.split("=", 1)))
+        x, y = load_csv(a.csv, filt)
     elif a.synthetic:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from evaluate import run_synthetic

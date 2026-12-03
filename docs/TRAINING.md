@@ -1,5 +1,7 @@
 # Datasets and training: step by step (Windows PowerShell)
 
+> New to this? Start with **docs/DATASETS.md**: it walks through recording your own clips and using a public dataset, one command at a time.
+
 ## Read this first (what can and cannot be trained)
 
 * ZeroSpoof's **trainable** parts are: (1) the **fusion layer** (logistic regression that combines the module scores) and (2) the **audio baseline** (`audio_lr.json`). Both train in minutes on a laptop.

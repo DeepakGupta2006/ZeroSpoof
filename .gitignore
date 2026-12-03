@@ -10,3 +10,11 @@ node_modules/
 web/.env.local
 *.exe
 .DS_Store
+
+# Biometric recordings and dataset results: never commit these
+mydata/
+datasets/
+results/
+manifests/
+scores_*.csv
+fusion_*.json
